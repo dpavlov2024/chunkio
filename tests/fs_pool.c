@@ -2910,6 +2910,51 @@ static void test_pool_map_failure_rolls_back()
 
 
 /* ------------------------------------------------------------------------- */
+/* 39. pool-enabled storage.path has exactly one writer                      */
+/* ------------------------------------------------------------------------- */
+static void test_pool_root_lock()
+{
+    struct cio_ctx *a;
+    struct cio_ctx *b;
+    struct cio_ctx *c;
+
+    printf("\n");
+
+    cio_utils_recursive_delete(pool_env());
+
+    a = pool_ctx_create(4, 0);
+    TEST_CHECK(a != NULL);
+
+    /* a second pool-enabled writer on the same root must fail */
+    b = pool_ctx_create(4, 0);
+    TEST_CHECK(b == NULL);
+    if (b != NULL) {
+        cio_destroy(b);
+    }
+
+    cio_destroy(a);
+
+    /* after the first writer is gone the root is available again */
+    c = pool_ctx_create(4, 0);
+    TEST_CHECK(c != NULL);
+    cio_destroy(c);
+
+    /* pool disabled keeps stock behaviour: no lock */
+    a = pool_ctx_create(0, 0);
+    b = pool_ctx_create(0, 0);
+    TEST_CHECK(a != NULL);
+    TEST_CHECK(b != NULL);
+    if (a != NULL) {
+        cio_destroy(a);
+    }
+    if (b != NULL) {
+        cio_destroy(b);
+    }
+
+}
+
+
+/* ------------------------------------------------------------------------- */
 /* 40. reserved slots are not committed chunks (M6) and pool stats are sane  */
 /* ------------------------------------------------------------------------- */
 static void test_pool_committed_and_stats()
@@ -3157,6 +3202,7 @@ TEST_LIST = {
     {"pool_extension_recovery_optout", test_pool_extension_recovery_optout},
     {"pool_recovery_optout_delete_by_name", test_pool_recovery_optout_delete_by_name},
     {"pool_stream_disable", test_pool_stream_disable},
+    {"pool_root_lock", test_pool_root_lock},
     {"pool_committed_and_stats", test_pool_committed_and_stats},
     {"pool_transient_slot_failure_releases", test_pool_transient_slot_failure_releases},
     {"pool_nonempty_slot_fallback", test_pool_nonempty_slot_fallback},

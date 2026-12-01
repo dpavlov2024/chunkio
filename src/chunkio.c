@@ -95,6 +95,88 @@ void cio_options_init(struct cio_options *options)
  * pool is enabled a context takes an exclusive advisory lock on
  * <root>/.cio.lock. Stock (pool disabled) behaviour is unchanged.
  */
+static int root_lock_acquire(struct cio_ctx *ctx)
+{
+    char path[1024];
+
+    if (ctx->options.root_path == NULL || ctx->options.file_pool_size <= 0) {
+        return 0;
+    }
+
+    if (snprintf(path, sizeof(path), "%s/.cio.lock",
+                 ctx->options.root_path) >= (int) sizeof(path)) {
+        cio_log_error(ctx, "[chunkio] storage.path is too long for the pool lock");
+        return -1;
+    }
+
+#ifdef _WIN32
+    {
+        HANDLE h;
+        OVERLAPPED ov;
+
+        h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            cio_log_error(ctx, "[chunkio] cannot open pool lock %s (error %lu)",
+                          path, (unsigned long) GetLastError());
+            return -1;
+        }
+
+        memset(&ov, 0, sizeof(ov));
+        if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                        0, 1, 0, &ov)) {
+            cio_log_error(ctx, "[chunkio] storage.path %s is already in use by "
+                          "another writer", ctx->options.root_path);
+            CloseHandle(h);
+            return -1;
+        }
+
+        ctx->root_lock_handle = h;
+    }
+#else
+    {
+        int fd;
+
+        fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (fd == -1) {
+            cio_log_error(ctx, "[chunkio] cannot open pool lock %s", path);
+            return -1;
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            cio_log_error(ctx, "[chunkio] storage.path %s is already in use by "
+                          "another writer", ctx->options.root_path);
+            close(fd);
+            return -1;
+        }
+
+        ctx->root_lock_fd = fd;
+    }
+#endif
+
+    return 0;
+}
+
+static void root_lock_release(struct cio_ctx *ctx)
+{
+#ifdef _WIN32
+    if (ctx->root_lock_handle != NULL) {
+        OVERLAPPED ov;
+
+        memset(&ov, 0, sizeof(ov));
+        UnlockFileEx((HANDLE) ctx->root_lock_handle, 0, 1, 0, &ov);
+        CloseHandle((HANDLE) ctx->root_lock_handle);
+        ctx->root_lock_handle = NULL;
+    }
+#else
+    if (ctx->root_lock_fd >= 0) {
+        flock(ctx->root_lock_fd, LOCK_UN);
+        close(ctx->root_lock_fd);
+        ctx->root_lock_fd = -1;
+    }
+#endif
+}
+
 struct cio_ctx *cio_create(struct cio_options *options)
 {
     int ret;
@@ -142,6 +224,9 @@ struct cio_ctx *cio_create(struct cio_options *options)
     ctx->options.flags = options->flags;
     ctx->options.file_pool_size = options->file_pool_size;
     ctx->realloc_size_hint = CIO_DISABLE_REALLOC_HINT;
+#ifndef _WIN32
+    ctx->root_lock_fd = -1;
+#endif
 
     if (options->user != NULL) {
         ctx->options.user = strdup(options->user);
@@ -177,6 +262,11 @@ struct cio_ctx *cio_create(struct cio_options *options)
 
         ctx->options.root_path = strdup(options->root_path);
 
+        if (root_lock_acquire(ctx) != 0) {
+            cio_destroy(ctx);
+
+            return NULL;
+        }
     }
     else {
         ctx->options.root_path = NULL;
@@ -302,6 +392,7 @@ void cio_destroy(struct cio_ctx *ctx)
     }
 
     cio_stream_destroy_all(ctx);
+    root_lock_release(ctx);
 
     if (ctx->options.user != NULL) {
         free(ctx->options.user);

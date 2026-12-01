@@ -118,6 +118,10 @@ struct cio_ctx {
      */
     size_t max_chunks_up;
 
+    /* exclusive writer lock for the pool (root .cio.lock) */
+    int root_lock_fd;
+    void *root_lock_handle;
+
     /* streams */
     struct mk_list streams;
 
