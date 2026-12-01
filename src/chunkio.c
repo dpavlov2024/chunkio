@@ -22,6 +22,13 @@
 #include <string.h>
 
 #include <chunkio/chunkio.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <chunkio/chunkio_compat.h>
 #include <chunkio/cio_os.h>
 #include <chunkio/cio_log.h>
@@ -79,8 +86,15 @@ void cio_options_init(struct cio_options *options)
     options->log_level = CIO_LOG_INFO;
     options->flags = CIO_OPEN_RW;
     options->realloc_size_hint = CIO_DISABLE_REALLOC_HINT;
+    options->file_pool_size = 0;
 }
 
+/*
+ * The pool reuses deterministic slot file names. Two writers on the same
+ * storage.path would pick the same slots and corrupt each other, so when the
+ * pool is enabled a context takes an exclusive advisory lock on
+ * <root>/.cio.lock. Stock (pool disabled) behaviour is unchanged.
+ */
 struct cio_ctx *cio_create(struct cio_options *options)
 {
     int ret;
@@ -126,6 +140,7 @@ struct cio_ctx *cio_create(struct cio_options *options)
     ctx->page_size = cio_getpagesize();
     ctx->max_chunks_up = CIO_MAX_CHUNKS_UP;
     ctx->options.flags = options->flags;
+    ctx->options.file_pool_size = options->file_pool_size;
     ctx->realloc_size_hint = CIO_DISABLE_REALLOC_HINT;
 
     if (options->user != NULL) {
@@ -143,6 +158,7 @@ struct cio_ctx *cio_create(struct cio_options *options)
     /* Counters */
     ctx->total_chunks = 0;
     ctx->total_chunks_up = 0;
+    ctx->total_chunks_up_committed = 0;
 
     /* Logging */
     cio_set_log_callback(ctx, options->log_cb);
@@ -160,6 +176,7 @@ struct cio_ctx *cio_create(struct cio_options *options)
         }
 
         ctx->options.root_path = strdup(options->root_path);
+
     }
     else {
         ctx->options.root_path = NULL;
